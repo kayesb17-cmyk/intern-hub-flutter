@@ -18,7 +18,7 @@ jobs:
         run: |
           flutter create --org com.internhub --project-name app --platforms android app
           cd app
-          flutter pub add firebase_core firebase_auth cloud_firestore url_launcher
+                    flutter pub add firebase_core firebase_auth cloud_firestore url_launcher image_picker image
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="app"/android:label="Intern Hub"/' android/app/src/main/AndroidManifest.xml
           printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n    }\n}\n' >> android/app/build.gradle.kts
