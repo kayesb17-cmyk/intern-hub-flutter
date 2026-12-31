@@ -1,0 +1,112 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create the app
+        run: |
+          flutter create --org com.internhub --project-name app --platforms android app
+          cd app
+          flutter pub add firebase_core firebase_auth
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="app"/android:label="Intern Hub"/' android/app/src/main/AndroidManifest.xml
+          cat > lib/main.dart <<'DART'
+          import 'package:firebase_auth/firebase_auth.dart';
+          import 'package:firebase_core/firebase_core.dart';
+          import 'package:flutter/material.dart';
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            await Firebase.initializeApp(
+              options: const FirebaseOptions(
+                apiKey: 'AIzaSyBR8CQuBSDXus1AjJ7z_YG-XOuFeaPHtoE',
+                appId: '1:743296613432:android:2480875f6233fd44ac3acd',
+                messagingSenderId: '743296613432',
+                projectId: 'intern-hub-973de',
+              ),
+            );
+            runApp(MaterialApp(
+              title: 'Intern Hub',
+              theme: ThemeData(colorSchemeSeed: const Color(0xFF0B6B5D)),
+              home: const Home(),
+            ));
+          }
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home> {
+            String error = '';
+
+            Future<void> signIn() async {
+              setState(() => error = '');
+              try {
+                await FirebaseAuth.instance.signInWithProvider(GoogleAuthProvider());
+              } on FirebaseAuthException catch (e) {
+                setState(() => error = '${e.code}: ${e.message}');
+              }
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Intern Hub')),
+                body: Center(
+                  child: StreamBuilder<User?>(
+                    stream: FirebaseAuth.instance.authStateChanges(),
+                    builder: (context, snapshot) {
+                      final user = snapshot.data;
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(user == null
+                                ? 'Flutter login test'
+                                : 'Welcome, ${user.displayName ?? user.email}!'),
+                            const SizedBox(height: 16),
+                            FilledButton(
+                              onPressed: user == null ? signIn : FirebaseAuth.instance.signOut,
+                              child: Text(user == null ? 'Sign in with Google' : 'Sign out'),
+                            ),
+                            const SizedBox(height: 16),
+                            Text(error, style: const TextStyle(color: Colors.red)),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              );
+            }
+          }
+          DART
+          rm -f test/widget_test.dart
+      - name: Build
+        run: cd app && flutter build apk --release
+      - name: Sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.p12"
+          SIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$SIGNER" sign --ks "$RUNNER_TEMP/upload.p12" --ks-type PKCS12 --ks-key-alias upload \
+            --ks-pass env:KEYSTORE_PASSWORD --out intern-hub.apk app/build/app/outputs/flutter-apk/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intern-hub-apk
+          path: intern-hub.apk
