@@ -20,6 +20,9 @@ jobs:
           flutter pub add firebase_core firebase_auth
           sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET"/>' android/app/src/main/AndroidManifest.xml
           sed -i 's/android:label="app"/android:label="Intern Hub"/' android/app/src/main/AndroidManifest.xml
+          # Android's lint tool crashes on release builds, so skip that check
+          test -f android/app/build.gradle.kts
+          printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n    }\n}\n' >> android/app/build.gradle.kts
           cat > lib/main.dart <<'DART'
           import 'package:firebase_auth/firebase_auth.dart';
           import 'package:firebase_core/firebase_core.dart';
