@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 
 import 'phone_login.dart';
 
@@ -398,6 +402,8 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final input = TextEditingController();
   String error = '';
+  bool handover = false; // next message is a handover note
+  bool sending = false;
 
   CollectionReference<Map<String, dynamic>> get messages =>
       db.collection('chats').doc(widget.id).collection('messages');
@@ -408,27 +414,76 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
+  Future<void> writeMessage({String text = '', String? image, bool isHandover = false}) async {
+    final name = await myDisplayName();
+    await messages.add({
+      'uid': me.uid,
+      'name': name,
+      'text': text,
+      if (image != null) 'image': image,
+      'handover': isHandover,
+      'at': FieldValue.serverTimestamp(),
+    });
+    final preview = isHandover
+        ? 'Handover: $text'
+        : (image != null && text.isEmpty ? 'Photo' : text);
+    await db.collection('chats').doc(widget.id).update({
+      'last': preview.length > 80 ? preview.substring(0, 80) : preview,
+      'lastBy': me.uid,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
   Future<void> send() async {
     final text = input.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || sending) return;
     input.clear();
+    setState(() {
+      sending = true;
+      error = '';
+    });
     try {
-      await messages.add({
-        'uid': me.uid,
-        'name': await myDisplayName(),
-        'text': text,
-        'handover': false,
-        'at': FieldValue.serverTimestamp(),
-      });
-      await db.collection('chats').doc(widget.id).update({
-        'last': text.length > 80 ? text.substring(0, 80) : text,
-        'lastBy': me.uid,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-      setState(() => error = '');
+      await writeMessage(text: text, isHandover: handover);
+      if (mounted && handover) setState(() => handover = false);
     } catch (e) {
       input.text = text;
-      setState(() => error = 'Not sent: $e');
+      if (mounted) setState(() => error = 'Not sent: $e');
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  // Roster or other photo: shrunk and stored inside the message itself.
+  Future<void> sendPhoto() async {
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1600,
+      imageQuality: 85,
+    );
+    if (picked == null) return;
+    setState(() => sending = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null) throw 'That file is not a picture';
+      final small = img.copyResize(decoded, width: decoded.width > 1024 ? 1024 : decoded.width);
+      final jpg = img.encodeJpg(small, quality: 70);
+      if (jpg.length > 500 * 1024) {
+        throw 'Picture is still too big. Try a smaller one.';
+      }
+      final caption = input.text.trim();
+      input.clear();
+      await writeMessage(text: caption, image: base64Encode(jpg), isHandover: handover);
+      if (mounted) {
+        setState(() {
+          handover = false;
+          error = '';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = 'Photo not sent: $e');
+    } finally {
+      if (mounted) setState(() => sending = false);
     }
   }
 
@@ -477,41 +532,37 @@ class _ChatPageState extends State<ChatPage> {
               builder: (context, snap) {
                 if (snap.hasError) return Center(child: Text('Problem: ${snap.error}'));
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                final docs = snap.data!.docs.reversed.toList();
-                return ListView.builder(
-                  reverse: true,
-                  padding: const EdgeInsets.all(8),
-                  itemCount: docs.length,
-                  itemBuilder: (context, i) {
-                    final m = docs[i].data();
-                    final mine = m['uid'] == me.uid;
-                    return Align(
-                      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        padding: const EdgeInsets.all(10),
-                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-                        decoration: BoxDecoration(
-                          color: mine ? const Color(0xFFD8F5C8) : Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (!mine)
-                              Text(m['name']?.toString() ?? '',
-                                  style: const TextStyle(fontSize: 12, color: Colors.black54)),
-                            Text(m['text']?.toString() ?? ''),
-                          ],
-                        ),
+                final all = snap.data!.docs;
+                final latestHandover =
+                    all.where((d) => d.data()['handover'] == true).lastOrNull;
+                final docs = all.reversed.toList();
+                return Column(
+                  children: [
+                    if (latestHandover != null) HandoverBanner(data: latestHandover.data()),
+                    Expanded(
+                      child: ListView.builder(
+                        reverse: true,
+                        padding: const EdgeInsets.all(8),
+                        itemCount: docs.length,
+                        itemBuilder: (context, i) => MessageBubble(data: docs[i].data()),
                       ),
-                    );
-                  },
+                    ),
+                  ],
                 );
               },
             ),
           ),
+          if (handover)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Handover mode: your next message becomes the handover note',
+                  style: TextStyle(color: Colors.deepOrange, fontSize: 12),
+                ),
+              ),
+            ),
           if (error.isNotEmpty)
             Padding(
               padding: const EdgeInsets.all(8),
@@ -519,26 +570,115 @@ class _ChatPageState extends State<ChatPage> {
             ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              padding: const EdgeInsets.fromLTRB(4, 0, 8, 8),
               child: Row(
                 children: [
+                  IconButton(
+                    icon: const Icon(Icons.image),
+                    tooltip: 'Send photo',
+                    onPressed: sending ? null : sendPhoto,
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      Icons.assignment,
+                      color: handover ? Colors.deepOrange : null,
+                    ),
+                    tooltip: 'Handover note',
+                    onPressed: () => setState(() => handover = !handover),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: input,
                       maxLength: 1000,
-                      decoration: const InputDecoration(
-                        hintText: 'Message (no patient names)',
+                      decoration: InputDecoration(
+                        hintText: handover ? 'Handover note' : 'Message (no patient names)',
                         counterText: '',
                       ),
                       onSubmitted: (_) => send(),
                     ),
                   ),
-                  IconButton(icon: const Icon(Icons.send), onPressed: send),
+                  IconButton(
+                    icon: const Icon(Icons.send),
+                    onPressed: sending ? null : send,
+                  ),
                 ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class HandoverBanner extends StatelessWidget {
+  const HandoverBanner({super.key, required this.data});
+
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      color: const Color(0xFFFFF1E0),
+      child: ListTile(
+        leading: const Icon(Icons.assignment, color: Colors.deepOrange),
+        title: const Text('Latest handover'),
+        subtitle: Text('${data['name'] ?? ''}: ${data['text'] ?? ''}'),
+      ),
+    );
+  }
+}
+
+class MessageBubble extends StatelessWidget {
+  const MessageBubble({super.key, required this.data});
+
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = data['uid'] == me.uid;
+    final isHandover = data['handover'] == true;
+    final image = data['image'];
+    final text = (data['text'] ?? '').toString();
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.all(10),
+        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+        decoration: BoxDecoration(
+          color: isHandover
+              ? const Color(0xFFFFF1E0)
+              : (mine ? const Color(0xFFD8F5C8) : Colors.white),
+          borderRadius: BorderRadius.circular(12),
+          border: isHandover ? Border.all(color: Colors.deepOrange) : null,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!mine)
+              Text(
+                data['name']?.toString() ?? '',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            if (isHandover)
+              const Text(
+                'HANDOVER',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.deepOrange),
+              ),
+            if (image is String && image.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(base64Decode(image), fit: BoxFit.contain),
+                ),
+              ),
+            if (text.isNotEmpty) Text(text),
+          ],
+        ),
       ),
     );
   }
