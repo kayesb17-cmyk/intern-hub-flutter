@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 
+import 'contacts.dart';
 import 'phone_login.dart';
 
 final FirebaseFirestore db = FirebaseFirestore.instance;
@@ -36,6 +37,16 @@ Future<void> saveProfile(User user) async {
   final email = (user.email ?? '').toLowerCase();
   final ref = db.collection('users').doc(user.uid);
   final old = (await ref.get()).data();
+
+  // Phone-login accounts have uid "phone_<number>" and no email.
+  if (user.uid.startsWith('phone_')) {
+    final phone = user.uid.substring('phone_'.length);
+    final name = (old?['name'] as String?) ?? phone;
+    await ref.set({'name': name, 'phone': phone}, SetOptions(merge: true));
+    await db.collection('usersByPhone').doc(phone).set({'uid': user.uid, 'name': name});
+    return;
+  }
+
   final name = (old?['name'] as String?) ?? user.displayName ?? email;
   await ref.set({'name': name}, SetOptions(merge: true));
   if (email.isNotEmpty) {
@@ -178,7 +189,7 @@ class _HomePageState extends State<HomePage> {
       floatingActionButton: tab == 2
           ? null
           : FloatingActionButton(
-              onPressed: () => tab == 0 ? newGroup(context) : startChat(context),
+              onPressed: () => tab == 0 ? newGroup(context) : chooseChat(context),
               child: Icon(tab == 0 ? Icons.group_add : Icons.add),
             ),
       bottomNavigationBar: NavigationBar(
